@@ -246,8 +246,8 @@ property is stuck.
 
 ## Install
 
-1. Build the module zip and the APK as described under
-   [Build it yourself](#build-it-yourself).
+1. Get the module zip and the APK from [Releases](../../releases), or build them as
+   described under [Build it yourself](#build-it-yourself).
 2. Install the zip as a module in the KernelSU manager and reboot.
 3. Either turn on Developer options > "Bypass Bluetooth LE Audio Allowlist" and pair the
    headset, or pair it first and turn on "LE Audio" on its Bluetooth page. A headset that was
@@ -348,7 +348,8 @@ downloads Gradle and the dependencies; later builds also work with `--offline`.
 
 The release build is signed with the debug key of the machine that builds it, because no
 keystore belongs in this repository. An APK built on another machine therefore cannot update
-one that is already installed: uninstall the old one first.
+one that is already installed: uninstall the old one first. The APKs under Releases all come
+from the same machine and update each other.
 
 ### Simulation
 
