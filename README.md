@@ -6,10 +6,11 @@ off. There are two parts:
 - **`module/`** is a KernelSU module that sets eight system properties. That is all it takes
   to switch LE Audio on, because the controller, the Bluetooth stack and the audio HAL of this
   phone already support it.
-- **`settings-hook/`** is an LSPosed module with four hooks. They repair defects in the
+- **`settings-hook/`** is an LSPosed module with five hooks. Four repair defects in the
   firmware's LE Audio code that only show once the feature is on: a low-latency switch that
   ignores taps, a game-mode property that is never cleared, and two ways in which the headset
-  stays in call mode and plays music at call quality.
+  stays in call mode and plays music at call quality. The fifth makes the headset's previous
+  and next buttons work in Audible as they do over classic Bluetooth.
 
 The two parts are independent. The KernelSU module alone gives you LE Audio; the hooks make it
 behave.
@@ -21,7 +22,7 @@ Unofficial. Not affiliated with or endorsed by Xiaomi, MediaTek or JBL.
 | Part | Tested with |
 | --- | --- |
 | Phone | Xiaomi 12T, `plato` (global), MediaTek Dimensity 8100-Ultra (MT6895) |
-| Firmware | HyperOS OS2.0.217.0.VLQMIXM: an Android 15 system on an Android 12 vendor image (`ro.board.first_api_level=31`). On OS2.0.219.0.VLQMIXM the properties apply and all four hooks install without errors (checked 2026-12-09); the fixes themselves have not been re-tested on that build. |
+| Firmware | HyperOS OS2.0.217.0.VLQMIXM: an Android 15 system on an Android 12 vendor image (`ro.board.first_api_level=31`). On OS2.0.219.0.VLQMIXM the properties apply and the hooks install without errors (checked 2026-12-09). Of the fixes, only `MediaKeyPlayersHook` has been exercised on that build; the other four were verified on 217. |
 | Root | KernelSU Next, and Vector 2.2 as the Xposed framework (libxposed API 102) |
 | Headset | JBL Tour Pro 3 with its LE Audio mode switched on |
 
@@ -76,9 +77,9 @@ Before it installs, the module checks the device name, the Android version, the 
 Audio mode property and the presence of MediaTek's Bluetooth audio HAL 2.2, and refuses to
 install if one of them is missing. It replaces no files.
 
-## The four hooks
+## The five hooks
 
-All four log under the tag `LeAudioFix`:
+All five log under the tag `LeAudioFix`:
 
 ```sh
 adb logcat -s LeAudioFix
@@ -90,9 +91,10 @@ adb logcat -s LeAudioFix
 | `GameModeExitHook` | Bluetooth | `Ready; half-done low-latency exits will be completed` | `Completed a low-latency exit: game-mode properties cleared` |
 | `RecordStopHook` | System server | `Ready; call sessions of finished LE Audio recordings will be ended` | `Ended the call session of a finished recording` |
 | `CallModeExitHook` | Bluetooth | `Ready; call-mode exits that the stack skips will be completed` | `Completed a call-mode exit: native call flag cleared` |
+| `MediaKeyPlayersHook` | Bluetooth | `Ready; 1 more player(s) will get media buttons as key events over LE Audio` | `Key events over LE Audio for: com.audible.application` |
 
 Each hook is installed on its own. One that does not find its classes, fields or methods logs
-an error that starts with `Could not`, with the reason, and leaves the other three alone.
+an error that starts with `Could not`, with the reason, and leaves the others alone.
 
 ### `LatencySwitchHook`: the "Low latency mode" switch does nothing on LE Audio
 
@@ -193,6 +195,32 @@ empty`. Verified on the phone by closing the case lid during a voice session, tw
 the stock code skipped its stop and the hook completed it half a second later. Ordinary phone
 calls over the buds ended correctly without the hook having to act.
 
+### `MediaKeyPlayersHook`: previous and next change the chapter in Audible
+
+Over classic Bluetooth a headset button reaches the player as a media key event, and the
+player decides what it means. Audible turns "next" and "previous" into a jump forward or
+back. Over LE Audio the button arrives as a Media Control Service request, and the Bluetooth
+app's `MediaControlProfile` calls the player's skip control directly. Audible treats that as
+a change of chapter.
+
+The phone's `MediaControlProfile` can also send the key event that classic Bluetooth would
+send. It does so only for players on a built-in list, and that list holds a single app. The
+hook adds players to the list when the object is created: `com.audible.application` in this
+version, the constant `KEY_EVENT_PLAYERS`. Everything after that is stock code. The list is
+read on every request, so no method has to be hooked. For a listed player the stock code also
+takes the playback state that it reports to the headset from another source, the player list
+that AVRCP uses.
+
+The hook logs `Key events over LE Audio for: com.audible.application` each time the Bluetooth
+app creates the object, normally once per Bluetooth start. A button press that took the new
+route shows in the Bluetooth app's own log, tag `MediaControlProfile`, as
+`sendAvrcpControlKeyEvent: keycode=75` for next and `keycode=76` for previous.
+
+New in version 1.5.0. Verified on the phone (build OS2.0.219.0.VLQMIXM) on 2026-12-09 with
+the buds on LE Audio: three presses of previous and next arrived as Previous Track and Next
+Track requests, each left as a key event to Audible in the same millisecond, and each moved
+the playback position by about 20 seconds within the same track.
+
 ### Checking the state by hand
 
 ```sh
@@ -207,8 +235,8 @@ property is stuck.
 ## Requirements
 
 - A Xiaomi 12T (`plato`) on HyperOS 2 / Android 15. The KernelSU module refuses other devices.
-  The hooks were written against build OS2.0.217.0.VLQMIXM and also install on
-  OS2.0.219.0.VLQMIXM.
+  Four hooks were written against build OS2.0.217.0.VLQMIXM and also install on
+  OS2.0.219.0.VLQMIXM; `MediaKeyPlayersHook` was written against 219.
 - KernelSU or KernelSU Next for `module/`. Other root solutions that install modules the same
   way may work; they are untested.
 - For `settings-hook/`, an Xposed framework that implements the libxposed API. The module
@@ -257,25 +285,25 @@ adb shell su -c '/data/adb/modules/zygisk_vector/cli scope set io.github.thesing
 
 ## Known issues
 
-Reported by the owner on 2026-12-09. Both occur only in LE Audio mode, with the one headset
-tested. Neither is fixed in this version.
+Reported by the owner on 2026-12-09, in LE Audio mode with the one headset tested.
 
-- **Previous and next change the chapter in Audible.** On classic Bluetooth the same buttons
-  rewind and fast-forward. The cause is the way the command reaches the player. Over classic
-  Bluetooth the Bluetooth app sends a media key event, which a player may interpret as it
-  likes. Over LE Audio, `MediaControlProfile.onMediaControlRequest` calls the player's
-  skip-to-next or skip-to-previous control directly. The phone's version of that class does
-  send key events instead, but only for players on a built-in list, and the list holds a
-  single app. This was read from the phone's Bluetooth app (build OS2.0.219.0.VLQMIXM); it
-  has not yet been watched in a log.
 - **Sometimes only one earbud connects.** The other one keeps trying to connect and pair.
-  Not explained yet. One candidate: the phone's `AdapterService` removes the pairing of LE
-  Audio earbuds by itself in three situations. At every Bluetooth start it unpairs an LE-only
-  LE Audio device that has no stored services. When LE Audio is switched off on a headset's
-  page while both earbuds are disconnected, it unpairs both. When a switch to LE Audio does
-  not connect within 35 seconds, it unpairs both and switches LE Audio off again. If the
-  phone drops one earbud's pairing while the earbud keeps its own, the next automatic pairing
-  of that earbud can fail. Whether this is what happens needs a log taken at that moment.
+  Not explained yet. What is known so far:
+  - There are two ways to switch this headset to LE Audio. Switching in the maker's app
+    restarts the earbuds, and the phone then pairs both afresh; the second earbud is paired
+    and connected about ten seconds after the first. A switch of that kind that went well has
+    been recorded. The "LE Audio" switch on the headset's Bluetooth page keeps the existing
+    pairings and changes only which profiles may connect.
+  - The phone's `AdapterService` unpairs LE Audio earbuds by itself in one situation that can
+    apply here: at every Bluetooth start, an LE-only LE Audio device that has no stored
+    services loses its pairing. Two further cases, tied to the switch on the headset's page,
+    apply only to headsets that the phone records with three separate addresses. This
+    headset is not one of them: its first earbud uses the classic address, and the phone's
+    record is empty.
+  - A failed connection has not been captured yet. The phone's main log buffer holds about a
+    minute while Bluetooth is busy. The connection and pairing history in
+    `dumpsys bluetooth_manager` lasts until the next Bluetooth restart, so that is the place
+    to look afterwards.
 
 ## Limits
 
@@ -328,14 +356,14 @@ one that is already installed: uninstall the old one first.
 settings-hook/sim/run.sh
 ```
 
-It compiles `RecordStopHook` and `CallModeExitHook`, unchanged, against small models of the
-stock classes and a stand-in for the Xposed framework, and runs 30 scenarios with 132 checks:
-clean ends, the skipped stops described above, Bluetooth switching off, a missing native
-client, a new call that arrives before the check, both native flags, stop events with and
-without a device, a second recording app, a stock routine that throws, and a control run
-without the callback hook that reproduces the bug. Calls that a stock method makes to itself
-are not routed through the hooks, which matches the worst case on the phone, where such calls
-can be compiled into their callers.
+It compiles `RecordStopHook`, `CallModeExitHook` and `MediaKeyPlayersHook`, unchanged, against
+small models of the stock classes and a stand-in for the Xposed framework, and runs 34
+scenarios with 149 checks: clean ends, the skipped stops described above, Bluetooth switching
+off, a missing native client, a new call that arrives before the check, both native flags,
+stop events with and without a device, a second recording app, a stock routine that throws,
+players on and off the key-event list, and control runs without a hook that reproduce the
+bugs. Calls that a stock method makes to itself are not routed through the hooks, which
+matches the worst case on the phone, where such calls can be compiled into their callers.
 
 The models are not the firmware's code. Each one is a few lines that reproduce the behaviour
 described above, under the names the hooks look up; that behaviour was established by

@@ -24,11 +24,13 @@ public final class ModuleMain extends XposedModule {
             case SETTINGS -> install("the latency switch hook",
                     () -> new LatencySwitchHook(this, loader).install());
             case BLUETOOTH -> {
-                // Independent fixes: one that fails to install must not take the other with it.
+                // Independent fixes: one that fails to install must not take the others with it.
                 install("the game-mode exit hook",
                         () -> new GameModeExitHook(this, loader).install());
                 install("the call-mode exit hook",
                         () -> new CallModeExitHook(this, loader).install());
+                install("the media key players hook",
+                        () -> new MediaKeyPlayersHook(this, loader).install());
             }
             default -> { }
         }

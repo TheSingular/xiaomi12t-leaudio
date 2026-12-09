@@ -8,6 +8,7 @@ import android.os.IBinder;
 
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.le_audio.LeAudioService;
+import com.android.bluetooth.mcp.MediaControlProfile;
 import com.android.bluetooth.tbs.TbsGeneric;
 import com.android.bluetooth.tbs.TbsService;
 import com.android.server.audio.AudioDeviceBroker;
@@ -35,10 +36,11 @@ import io.github.libxposed.api.XposedInterface.Hooker;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * Off-device simulation of the two call-mode hooks. The stock classes are small models of the
- * behaviour the hooks meet on the phone, not the firmware's code; the Xposed framework is a registry
- * that routes calls through the hookers. Calls that a stock method makes to itself are not routed,
- * which matches the worst case on the phone (callees compiled into their callers).
+ * Off-device simulation of the two call-mode hooks and the media key hook. The stock classes are
+ * small models of the behaviour the hooks meet on the phone, not the firmware's code; the Xposed
+ * framework is a registry that routes calls through the hookers. Calls that a stock method makes to
+ * itself are not routed, which matches the worst case on the phone (callees compiled into their
+ * callers).
  */
 public final class Sim {
     static final class Module extends XposedModule { }
@@ -144,8 +146,13 @@ public final class Sim {
     }
 
     static boolean logged(String part) {
-        for (String line : LOG) if (line.contains(part)) return true;
-        return false;
+        return logCount(part) > 0;
+    }
+
+    static int logCount(String part) {
+        int count = 0;
+        for (String line : LOG) if (line.contains(part)) count++;
+        return count;
     }
 
     static void settle() {
@@ -314,6 +321,79 @@ public final class Sim {
         calls(0);
         settle();
         expect(TbsService.nativeInCall && TbsService.nativeStops == 0, "left to the stock path");
+    }
+
+    // ---- Bluetooth side: media buttons --------------------------------------------------------
+
+    static final String ADDED_PLAYER = MediaKeyPlayersHook.KEY_EVENT_PLAYERS[0];
+
+    static void media(String title, boolean withHook) throws Throwable {
+        System.out.println("BT  " + title);
+        Module module = newModule();
+        if (withHook) {
+            new MediaKeyPlayersHook(module, Sim.class.getClassLoader()).install();
+            expect(errors == 0 && logged("Ready"), "hook installs cleanly");
+        }
+    }
+
+    /** Creates the stock object the way the Bluetooth app does: its constructor is hooked. */
+    static MediaControlProfile newMediaControl() throws Throwable {
+        MediaControlProfile mediaControl = new MediaControlProfile();
+        constructed(MediaControlProfile.class, mediaControl);
+        return mediaControl;
+    }
+
+    static int nextTrack(MediaControlProfile mediaControl, String player) {
+        mediaControl.activePlayer = player;
+        int before = mediaControl.keyEvents;
+        mediaControl.nextTrack();
+        return mediaControl.keyEvents - before;
+    }
+
+    static void mediaScenarios() throws Throwable {
+        int extra = MediaKeyPlayersHook.KEY_EVENT_PLAYERS.length;
+
+        media("media buttons: an added player gets key events, others keep the skip control", true);
+        MediaControlProfile mediaControl = newMediaControl();
+        expect(mediaControl.needAvrcpControlPackages.length == 1 + extra, "players added");
+        expect(mediaControl.needAvrcpControlPackages[0].equals(MediaControlProfile.STOCK_PLAYER),
+                "stock entry kept");
+        expect(logCount("Key events over LE Audio for") == 1 && errors == 0, "logged once");
+        expect(nextTrack(mediaControl, ADDED_PLAYER) == 1, "key event for the added player");
+        expect(nextTrack(mediaControl, ADDED_PLAYER.toUpperCase()) == 1, "whatever its case");
+        expect(nextTrack(mediaControl, MediaControlProfile.STOCK_PLAYER) == 1,
+                "key event for the stock player");
+        expect(nextTrack(mediaControl, "com.example.music") == 0
+                && mediaControl.transportControls == 1, "skip control for any other player");
+
+        media("media buttons: control run without the hook reproduces the report", false);
+        mediaControl = newMediaControl();
+        expect(mediaControl.needAvrcpControlPackages.length == 1, "stock list untouched");
+        expect(nextTrack(mediaControl, ADDED_PLAYER) == 0 && mediaControl.transportControls == 1,
+                "the player gets a skip, not a key event");
+
+        media("media buttons: the hook meets one object twice, then a second object", true);
+        mediaControl = new MediaControlProfile();
+        constructed(MediaControlProfile.class, mediaControl);
+        constructed(MediaControlProfile.class, mediaControl);
+        expect(mediaControl.needAvrcpControlPackages.length == 1 + extra, "no duplicates");
+        expect(logCount("Key events over LE Audio for") == 1, "second pass is silent");
+        MediaControlProfile second = newMediaControl();
+        expect(second.needAvrcpControlPackages.length == 1 + extra
+                && logCount("Key events over LE Audio for") == 2 && errors == 0,
+                "a new object gets the players as well");
+
+        media("media buttons: a stock list that already names the player", true);
+        mediaControl = new MediaControlProfile();
+        mediaControl.needAvrcpControlPackages = new String[] {
+                MediaControlProfile.STOCK_PLAYER, ADDED_PLAYER.toUpperCase()};
+        constructed(MediaControlProfile.class, mediaControl);
+        int named = 0;
+        for (String player : mediaControl.needAvrcpControlPackages) {
+            if (player.equalsIgnoreCase(ADDED_PLAYER)) named++;
+        }
+        expect(named == 1, "not added a second time");
+        expect(nextTrack(mediaControl, ADDED_PLAYER) == 1 && errors == 0, "still a key event");
     }
 
     // ---- System server side ----------------------------------------------------------------
@@ -514,6 +594,7 @@ public final class Sim {
 
     public static void main(String[] args) throws Throwable {
         bluetoothScenarios();
+        mediaScenarios();
         systemScenarios();
         pipelineScenarios();
         System.out.println(failures == 0
