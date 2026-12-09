@@ -1,0 +1,6 @@
+id=leaudio_enable
+name=LE Audio Enabler (Xiaomi 12T)
+version=v1.0
+versionCode=1
+author=TheSi (with Claude)
+description=Enables the Bluetooth LE Audio unicast profiles that the MediaTek stack, audio HAL and controller on plato already support (HyperOS 2 / Android 15). Properties only; no system files are replaced. Action button prints the current LE Audio state.

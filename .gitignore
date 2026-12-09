@@ -1,0 +1,39 @@
+# Private notes and log captures from the phone. They can hold device details.
+/notes/
+
+# The built module zip and APK. They are release files, not part of the tree.
+/dist/
+
+# Gradle, Android and IDE output
+.gradle/
+.kotlin/
+build/
+.cxx/
+.externalNativeBuild/
+captures/
+.idea/
+*.iml
+
+# Machine-specific settings (the path of the Android SDK)
+local.properties
+
+# Build products, wherever they end up
+*.apk
+*.aab
+*.apks
+
+# Signing material never belongs in this repository
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pk8
+*.pem
+*.key
+keystore.properties
+signing.properties
+
+# Logs and captures taken while testing
+*.log
+*.logcat
+*.hprof

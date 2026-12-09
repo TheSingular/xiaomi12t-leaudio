@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LE Audio Settings Fix</string>
+    <string name="module_description">System server: ends the LE Audio call session when an app stops recording from the headset (the stock code looks for the session under the wrong uid and never ends it), so music does not stay on the call profile. Settings: makes the Low latency mode switch on a headset\'s Bluetooth page work over LE Audio (only handled on China-region hardware). Bluetooth: clears the game-mode property when low-latency mode ends because the headset went away, and clears the native call flag when a call ends in a way the stack leaves unfinished.</string>
+</resources>

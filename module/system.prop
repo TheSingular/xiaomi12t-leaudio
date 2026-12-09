@@ -1,0 +1,15 @@
+# LE Audio unicast client and the profiles it depends on.
+# /product/etc/build.prop ships all of these as false on plato.
+bluetooth.profile.bap.unicast.client.enabled=true
+bluetooth.profile.csip.set_coordinator.enabled=true
+bluetooth.profile.mcp.server.enabled=true
+bluetooth.profile.ccp.server.enabled=true
+bluetooth.profile.vcp.controller.enabled=true
+bluetooth.profile.hap.client.enabled=true
+
+# Developer options: make "Disable Bluetooth LE audio" usable as a master switch.
+ro.bluetooth.leaudio_switcher.supported=true
+
+# Settings: show the per-device "LE Audio" profile switch for third-party headsets.
+# DeviceProfilesSettings.checkLeaudioSupport() hides it unless this tag is loggable.
+log.tag.CheckLeaudioSupport=VERBOSE
