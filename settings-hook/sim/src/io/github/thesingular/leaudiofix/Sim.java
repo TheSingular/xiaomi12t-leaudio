@@ -1,5 +1,7 @@
 package io.github.thesingular.leaudiofix;
 
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
 import android.content.Intent;
 import android.media.AudioDeviceInfo;
 import android.os.Binder;
@@ -8,6 +10,7 @@ import android.os.IBinder;
 
 import com.android.bluetooth.btservice.AdapterService;
 import com.android.bluetooth.le_audio.LeAudioService;
+import com.android.bluetooth.le_audio.LeAudioStateMachine;
 import com.android.bluetooth.mcp.MediaControlProfile;
 import com.android.bluetooth.tbs.TbsGeneric;
 import com.android.bluetooth.tbs.TbsService;
@@ -36,11 +39,11 @@ import io.github.libxposed.api.XposedInterface.Hooker;
 import io.github.libxposed.api.XposedModule;
 
 /**
- * Off-device simulation of the two call-mode hooks and the media key hook. The stock classes are
- * small models of the behaviour the hooks meet on the phone, not the firmware's code; the Xposed
- * framework is a registry that routes calls through the hookers. Calls that a stock method makes to
- * itself are not routed, which matches the worst case on the phone (callees compiled into their
- * callers).
+ * Off-device simulation of the two call-mode hooks, the media key hook and the reconnect hook. The
+ * stock classes are small models of the behaviour the hooks meet on the phone, not the firmware's
+ * code; the Xposed framework is a registry that routes calls through the hookers. Calls that a
+ * stock method makes to itself are not routed, which matches the worst case on the phone (callees
+ * compiled into their callers).
  */
 public final class Sim {
     static final class Module extends XposedModule { }
@@ -592,9 +595,107 @@ public final class Sim {
         expect(broker.stopCalls == 1 && !logged("passing the stop on"), "nothing more to do");
     }
 
+    // ---- Background reconnection -----------------------------------------------------------
+
+    static final BluetoothDevice FIRST = new BluetoothDevice("00:11:22:33:44:01");
+    static final BluetoothDevice SECOND = new BluetoothDevice("00:11:22:33:44:02");
+    static LeAudioService leAudio;
+
+    /** Two earbuds of one set, both connecting with LE Audio allowed, as at a Bluetooth start. */
+    static void reconnect(String title, boolean withHook) throws Throwable {
+        System.out.println("RC  " + title);
+        Handler.reset();
+        AdapterService.sAdapterService = new AdapterService();
+        leAudio = new LeAudioService();
+        leAudio.set.add(FIRST);
+        leAudio.set.add(SECOND);
+        for (BluetoothDevice earbud : leAudio.set) {
+            leAudio.states.put(earbud, 1);
+            leAudio.policies.put(earbud, 100);
+        }
+        Module module = newModule();
+        if (withHook) {
+            new LeAudioReconnectHook(module, Sim.class.getClassLoader()).install();
+            expect(errors == 0 && logged("Ready"), "hook installs cleanly");
+        }
+    }
+
+    /** The stack reports a connection event for an earbud whose state machine is connecting. */
+    static void stackEvent(BluetoothDevice earbud, int state) throws Throwable {
+        LeAudioStateMachine machine = new LeAudioStateMachine(earbud, leAudio);
+        call(machine.new Connecting(), "processConnectionEvent", state);
+    }
+
+    static void waitOut() {
+        Handler.advance(LeAudioReconnectHook.SETTLE_MS + 100);
+    }
+
+    static void reconnectScenarios() throws Throwable {
+        reconnect("reconnect: failed attempts at a Bluetooth start arm background reconnection",
+                true);
+        stackEvent(FIRST, 0);
+        stackEvent(SECOND, 0);
+        expect(leAudio.enableCalls == 0, "nothing before the stack has settled");
+        waitOut();
+        expect(leAudio.background.contains(FIRST) && leAudio.background.contains(SECOND),
+                "both earbuds wait in the background");
+        expect(logCount("background reconnection armed") == 2 && errors == 0,
+                "logged once per earbud");
+
+        reconnect("reconnect: control run without the hook reproduces the report", false);
+        stackEvent(FIRST, 0);
+        stackEvent(SECOND, 0);
+        waitOut();
+        expect(leAudio.enableCalls == 0 && leAudio.background.isEmpty(),
+                "both earbuds are left disconnected");
+
+        reconnect("reconnect: the earbud connects before the stack has settled", true);
+        stackEvent(FIRST, 0);
+        leAudio.states.put(FIRST, 2);
+        waitOut();
+        expect(leAudio.enableCalls == 0 && !logged("armed"), "no call for a connected earbud");
+
+        reconnect("reconnect: LE Audio switched off or no policy: left alone", true);
+        leAudio.policies.put(FIRST, 0);
+        stackEvent(FIRST, 0);
+        waitOut();
+        expect(leAudio.enableCalls == 0, "no call when the policy forbids LE Audio");
+        leAudio.policies.put(FIRST, -1);
+        stackEvent(FIRST, 0);
+        waitOut();
+        expect(leAudio.enableCalls == 0 && errors == 0, "nor for a device without a policy");
+
+        reconnect("reconnect: Bluetooth going off, native client not ready: left alone", true);
+        AdapterService.sAdapterService.state = BluetoothAdapter.STATE_TURNING_OFF;
+        stackEvent(FIRST, 0);
+        waitOut();
+        expect(leAudio.enableCalls == 0, "no call while the adapter turns off");
+        AdapterService.sAdapterService.state = BluetoothAdapter.STATE_ON;
+        leAudio.mLeAudioNativeIsInitialized = false;
+        stackEvent(FIRST, 0);
+        waitOut();
+        expect(leAudio.enableCalls == 0 && errors == 0,
+                "no call before the native client is ready");
+
+        reconnect("reconnect: a successful connection needs nothing", true);
+        stackEvent(FIRST, 2);
+        expect(Handler.pending() == 0, "nothing scheduled");
+        waitOut();
+        expect(leAudio.enableCalls == 0, "no call");
+
+        reconnect("reconnect: repeated failures of one earbud make one call", true);
+        stackEvent(FIRST, 0);
+        Handler.advance(LeAudioReconnectHook.SETTLE_MS / 2);
+        stackEvent(FIRST, 0);
+        waitOut();
+        expect(leAudio.enableCalls == 1 && logCount("armed") == 1,
+                "the second failure replaces the first");
+    }
+
     public static void main(String[] args) throws Throwable {
         bluetoothScenarios();
         mediaScenarios();
+        reconnectScenarios();
         systemScenarios();
         pipelineScenarios();
         System.out.println(failures == 0

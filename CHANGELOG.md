@@ -7,6 +7,18 @@ What changed, newest first. The version numbers are those of the LSPosed module
 A date is the day a version was built and installed on the test phone. Versions 1.0.0 to 1.4.0
 were built on one day, while the defects were found one after another.
 
+## [1.6.0] - 2026-12-21
+
+### Added
+
+- `LeAudioReconnectHook` (Bluetooth): after a failed connection attempt to LE Audio earbuds,
+  the phone keeps reconnecting them in the background, so they connect when they come out of
+  their case. Until now the stack stopped trying when the earbuds had lost their stored
+  reconnect flag, and after a manual connection only one earbud came back. The hook makes the
+  stock call that a change of the LE Audio policy to "allowed" makes. Verified on the test
+  phone.
+- Simulation: scenarios for the new hook, 41 scenarios and 167 checks in all.
+
 ## [1.5.0] - 2026-12-09
 
 ### Added

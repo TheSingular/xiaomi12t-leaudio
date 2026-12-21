@@ -6,11 +6,12 @@ off. There are two parts:
 - **`module/`** is a KernelSU module that sets eight system properties. That is all it takes
   to switch LE Audio on, because the controller, the Bluetooth stack and the audio HAL of this
   phone already support it.
-- **`settings-hook/`** is an LSPosed module with five hooks. Four repair defects in the
+- **`settings-hook/`** is an LSPosed module with six hooks. Five repair defects in the
   firmware's LE Audio code that only show once the feature is on: a low-latency switch that
-  ignores taps, a game-mode property that is never cleared, and two ways in which the headset
-  stays in call mode and plays music at call quality. The fifth makes the headset's previous
-  and next buttons work in Audible as they do over classic Bluetooth.
+  ignores taps, a game-mode property that is never cleared, two ways in which the headset
+  stays in call mode and plays music at call quality, and earbuds that the phone stops trying
+  to reconnect after a failed attempt. The sixth makes the headset's previous and next buttons
+  work in Audible as they do over classic Bluetooth.
 
 The two parts are independent. The KernelSU module alone gives you LE Audio; the hooks make it
 behave.
@@ -22,7 +23,7 @@ Unofficial. Not affiliated with or endorsed by Xiaomi, MediaTek or JBL.
 | Part | Tested with |
 | --- | --- |
 | Phone | Xiaomi 12T, `plato` (global), MediaTek Dimensity 8100-Ultra (MT6895) |
-| Firmware | HyperOS OS2.0.217.0.VLQMIXM: an Android 15 system on an Android 12 vendor image (`ro.board.first_api_level=31`). On OS2.0.219.0.VLQMIXM the properties apply and the hooks install without errors (checked 2026-12-09). Of the fixes, only `MediaKeyPlayersHook` has been exercised on that build; the other four were verified on 217. |
+| Firmware | HyperOS OS2.0.217.0.VLQMIXM: an Android 15 system on an Android 12 vendor image (`ro.board.first_api_level=31`). On OS2.0.219.0.VLQMIXM the properties apply and the hooks install without errors (checked 2026-12-09). Of the fixes, `MediaKeyPlayersHook` and `LeAudioReconnectHook` have been exercised on that build; the other four were verified on 217. |
 | Root | KernelSU Next, and Vector 2.2 as the Xposed framework (libxposed API 102) |
 | Headset | JBL Tour Pro 3 with its LE Audio mode switched on |
 
@@ -77,9 +78,9 @@ Before it installs, the module checks the device name, the Android version, the 
 Audio mode property and the presence of MediaTek's Bluetooth audio HAL 2.2, and refuses to
 install if one of them is missing. It replaces no files.
 
-## The five hooks
+## The six hooks
 
-All five log under the tag `LeAudioFix`:
+All six log under the tag `LeAudioFix`:
 
 ```sh
 adb logcat -s LeAudioFix
@@ -92,6 +93,7 @@ adb logcat -s LeAudioFix
 | `RecordStopHook` | System server | `Ready; call sessions of finished LE Audio recordings will be ended` | `Ended the call session of a finished recording` |
 | `CallModeExitHook` | Bluetooth | `Ready; call-mode exits that the stack skips will be completed` | `Completed a call-mode exit: native call flag cleared` |
 | `MediaKeyPlayersHook` | Bluetooth | `Ready; 1 more player(s) will get media buttons as key events over LE Audio` | `Key events over LE Audio for: com.audible.application` |
+| `LeAudioReconnectHook` | Bluetooth | `Ready; LE Audio devices are reconnected in the background after a failed connection attempt` | `A connection attempt failed; background reconnection armed for the device ending XX:XX` |
 
 Each hook is installed on its own. One that does not find its classes, fields or methods logs
 an error that starts with `Could not`, with the reason, and leaves the others alone.
@@ -221,6 +223,38 @@ the buds on LE Audio: three presses of previous and next arrived as Previous Tra
 Track requests, each left as a key event to Audible in the same millisecond, and each moved
 the playback position by about 20 seconds within the same track.
 
+### `LeAudioReconnectHook`: one earbud connects, the other tries to pair
+
+The stack keeps a background connection open for bonded LE Audio earbuds, so that it connects
+them as soon as they come out of their case. Whether it does so depends on a flag that it
+stores for each device. The flag is cleared when a connected headset is disconnected on
+request, from Settings for example. A connection attempt for a device without the flag (seen
+after a reboot, and after a tap on the headset in Settings) ends after 30 seconds if the
+earbuds are not there, and the stack then leaves them disconnected and stops trying. Taken out
+of the case later, the earbuds are not connected. The headset then advertises as a new device,
+and Google's Fast Pair offers to pair it; its "Connect" button brought back one earbud only.
+
+The stock code already has the call that opens the background connection. When a headset's LE
+Audio connection policy is set to "allowed", `LeAudioService` calls
+`setEnabledState(device, true)`, and the native client opens a background connection for
+every disconnected earbud of the set. The hook makes that call after a failed attempt, when
+the state machine's `Connecting` state learns that the stack has the device disconnected. It
+waits a second, and it acts only if Bluetooth is on, the native client is ready, the device is
+still disconnected and LE Audio is still allowed for it. A disconnect that the user asks for
+takes another path, so a headset that you disconnect stays disconnected until you connect it
+again.
+
+The hook logs `A connection attempt failed; background reconnection armed for the device
+ending XX:XX` once per earbud. The stack's own log, tag `bluetooth`, then shows
+`DISCONNECTED (0x00) --> CONNECTING_AUTOCONNECT (0x07)` for the earbuds of the set.
+
+New in version 1.6.0. Verified on the phone (build OS2.0.219.0.VLQMIXM) on 2026-12-21. With the
+flag cleared and the earbuds in their closed case, a tap on the headset in Settings timed out
+after 30 seconds. A second later the hook logged its line, and in the same millisecond the
+stack opened background connections for both earbuds. When the case was opened four minutes
+later, both earbuds were connected within two seconds. In the same situation without the hook,
+captured on 2026-12-14, the stack left them disconnected.
+
 ### Checking the state by hand
 
 ```sh
@@ -285,25 +319,13 @@ adb shell su -c '/data/adb/modules/zygisk_vector/cli scope set io.github.thesing
 
 ## Known issues
 
-Reported by the owner on 2026-12-09, in LE Audio mode with the one headset tested.
-
-- **Sometimes only one earbud connects.** The other one keeps trying to connect and pair.
-  Not explained yet. What is known so far:
-  - There are two ways to switch this headset to LE Audio. Switching in the maker's app
-    restarts the earbuds, and the phone then pairs both afresh; the second earbud is paired
-    and connected about ten seconds after the first. A switch of that kind that went well has
-    been recorded. The "LE Audio" switch on the headset's Bluetooth page keeps the existing
-    pairings and changes only which profiles may connect.
-  - The phone's `AdapterService` unpairs LE Audio earbuds by itself in one situation that can
-    apply here: at every Bluetooth start, an LE-only LE Audio device that has no stored
-    services loses its pairing. Two further cases, tied to the switch on the headset's page,
-    apply only to headsets that the phone records with three separate addresses. This
-    headset is not one of them: its first earbud uses the classic address, and the phone's
-    record is empty.
-  - A failed connection has not been captured yet. The phone's main log buffer holds about a
-    minute while Bluetooth is busy. The connection and pairing history in
-    `dumpsys bluetooth_manager` lasts until the next Bluetooth restart, so that is the place
-    to look afterwards.
+None open. The one reported so far, "sometimes only one earbud connects, and the other one
+tries to pair" (reported on 2026-12-09, captured in a log on 2026-12-14), came from the phone's
+Bluetooth stack and is fixed in version 1.6.0 by
+[`LeAudioReconnectHook`](#leaudioreconnecthook-one-earbud-connects-the-other-tries-to-pair).
+The phone's own clean-up of LE Audio pairings (at every Bluetooth start, `AdapterService`
+unpairs an LE-only LE Audio device that has no stored services) was not involved: in three days
+of logs it ran at each Bluetooth start and removed nothing.
 
 ## Limits
 
@@ -357,14 +379,16 @@ from the same machine and update each other.
 settings-hook/sim/run.sh
 ```
 
-It compiles `RecordStopHook`, `CallModeExitHook` and `MediaKeyPlayersHook`, unchanged, against
-small models of the stock classes and a stand-in for the Xposed framework, and runs 34
-scenarios with 149 checks: clean ends, the skipped stops described above, Bluetooth switching
-off, a missing native client, a new call that arrives before the check, both native flags,
-stop events with and without a device, a second recording app, a stock routine that throws,
-players on and off the key-event list, and control runs without a hook that reproduce the
-bugs. Calls that a stock method makes to itself are not routed through the hooks, which
-matches the worst case on the phone, where such calls can be compiled into their callers.
+It compiles `RecordStopHook`, `CallModeExitHook`, `MediaKeyPlayersHook` and
+`LeAudioReconnectHook`, unchanged, against small models of the stock classes and a stand-in for
+the Xposed framework, and runs 41 scenarios with 167 checks: clean ends, the skipped stops
+described above, Bluetooth switching off, a missing native client, a new call that arrives
+before the check, both native flags, stop events with and without a device, a second
+recording app, a stock routine that throws, players on and off the key-event list, failed
+connection attempts, an earbud that connects in the meantime, LE Audio switched off, repeated
+failures, and control runs without a hook that reproduce the bugs. Calls that a stock method
+makes to itself are not routed through the hooks, which matches the worst case on the phone,
+where such calls can be compiled into their callers.
 
 The models are not the firmware's code. Each one is a few lines that reproduce the behaviour
 described above, under the names the hooks look up; that behaviour was established by

@@ -31,6 +31,8 @@ public final class ModuleMain extends XposedModule {
                         () -> new CallModeExitHook(this, loader).install());
                 install("the media key players hook",
                         () -> new MediaKeyPlayersHook(this, loader).install());
+                install("the reconnect hook",
+                        () -> new LeAudioReconnectHook(this, loader).install());
             }
             default -> { }
         }
